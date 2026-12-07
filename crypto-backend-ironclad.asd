@@ -1,19 +1,22 @@
 (defsystem "crypto-backend-ironclad"
-  :version "0.3.0"
-  :description "Ironclad backend for crypto-protocol and secrets-protocol (incl. signatures)"
+  :version "0.4.0"
+  :description "Ironclad backend for crypto-protocol and secrets-protocol: signatures, certificates, key files and PKCS#12 in pure Lisp"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "crypto-protocol" "0.4.0") "secrets-protocol" "ironclad" "babel")
+  :depends-on ((:version "crypto-protocol" "0.5.1") "secrets-protocol" "ironclad" "babel")
 
   :serial t
   :pathname "src"
   :components ((:file "package")
                (:file "backend")
-               (:file "secrets"))
+               (:file "sign")
+               (:file "math")
+               (:file "secrets")
+               (:file "end"))
   :in-order-to ((test-op (test-op "crypto-backend-ironclad/tests"))))
 
 (defsystem "crypto-backend-ironclad/tests"
-  :depends-on ("crypto-backend-ironclad" "ironclad" "rove")
+  :depends-on ("crypto-backend-ironclad" "ironclad" "rove" (:version "ip-protocol" "0.1.1"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -23,7 +26,8 @@
                (:file "backend-test")
                (:file "sign-test")
                (:file "defaults-test")
-               (:file "secrets-test"))
+               (:file "secrets-test")
+               (:file "gold-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
