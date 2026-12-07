@@ -236,6 +236,7 @@ tests/java/check.sh --update to record what the JDK sees."
                   (list "sig-ecdsa-p256-sha256.raw" :ecdsa-p256-sha256 leaf-key)
                   (list "sig-rsa-pkcs1-sha256.bin" :rsa-pkcs1-sha256 rsa-key)
                   (list "sig-rsa-pss-sha256.bin" :rsa-pss-sha256 rsa-key)
+                  (list "sig-ecdsa-p256-sha384.raw" :ecdsa-p256-sha384 leaf-key)
                   (list "sig-ed25519.bin" :ed25519 ed-key))
             do (out file (crypto-protocol:sign +lisp-message+ :algorithm algorithm :key key))))))
 
@@ -247,7 +248,7 @@ tests/java/check.sh --update to record what the JDK sees."
 
 (deftest lisp-signatures-verify-in-java
   (let ((verdicts (read-gold "lisp-made/java-verify.sexp")))
-    (ok (= 5 (length verdicts)))
+    (ok (= 6 (length verdicts)))
     (dolist (v verdicts)
       (ok (eq t (getf v :valid)) (getf v :signature)))))
 

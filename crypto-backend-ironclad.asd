@@ -3,7 +3,7 @@
   :description "Ironclad backend for crypto-protocol and secrets-protocol: signatures, certificates, key files and PKCS#12 in pure Lisp"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "crypto-protocol" "0.5.0") "secrets-protocol" "ironclad" "babel")
+  :depends-on ((:version "crypto-protocol" "0.5.1") "secrets-protocol" "ironclad" "babel")
 
   :serial t
   :pathname "src"

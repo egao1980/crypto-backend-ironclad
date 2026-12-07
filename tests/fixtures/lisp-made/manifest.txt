@@ -4,3 +4,4 @@ leaf-cert.der SHA256withECDSAinP1363Format msg.txt sig-ecdsa-p256-sha256.raw
 rsa-cert.der SHA256withRSA msg.txt sig-rsa-pkcs1-sha256.bin
 rsa-cert.der RSASSA-PSS-SHA256 msg.txt sig-rsa-pss-sha256.bin
 ed25519-cert.der Ed25519 msg.txt sig-ed25519.bin
+leaf-cert.der SHA384withECDSAinP1363Format msg.txt sig-ecdsa-p256-sha384.raw

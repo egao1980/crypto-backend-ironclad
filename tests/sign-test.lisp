@@ -126,3 +126,15 @@
         (ok (signals (crypto-protocol:verify #(1 2 3) (make-array 64 :initial-element 0)
                                              :algorithm algorithm :key pk)
                      'crypto-protocol:crypto-key-error))))))
+
+(deftest ecdsa-curve-hash-pairs
+  "Certificates pair curves and hashes freely (crypto-protocol 0.5.1)."
+  (let ((sk (crypto-protocol:generate-key-pair :ec :curve :p-384))
+        (msg #(1 2 3)))
+    (dolist (alg '(:ecdsa-p384-sha256 :ecdsa-p384-sha512 :ecdsa-p384-sha1))
+      (testing (string alg)
+        (let ((sig (crypto-protocol:sign msg :algorithm alg :key sk)))
+          (ok (= 96 (length sig)))
+          (ok (crypto-protocol:verify msg sig :algorithm alg :key sk))
+          (ok (signals (crypto-protocol:verify msg sig :algorithm :ecdsa-p384-sha384 :key sk)
+                       'crypto-protocol:crypto-authentication-error)))))))

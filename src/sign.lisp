@@ -10,17 +10,18 @@
 ;;; crypto-backend-openssl.
 
 (defparameter +sign-algorithms+
-  ;; name kind hash curve
-  '((:ed25519 :eddsa nil :ed25519)
+  ;; name kind hash curve. ECDSA: every curve / SHA pair (certificates mix them).
+  `((:ed25519 :eddsa nil :ed25519)
     (:ed448 :eddsa nil :ed448)
     (:rsa-pss-sha256 :rsa-pss :sha256) (:rsa-pss-sha384 :rsa-pss :sha384)
     (:rsa-pss-sha512 :rsa-pss :sha512)
     (:rsa-pkcs1-sha1 :rsa-pkcs1 :sha1) (:rsa-pkcs1-sha224 :rsa-pkcs1 :sha224)
     (:rsa-pkcs1-sha256 :rsa-pkcs1 :sha256) (:rsa-pkcs1-sha384 :rsa-pkcs1 :sha384)
     (:rsa-pkcs1-sha512 :rsa-pkcs1 :sha512)
-    (:ecdsa-p256-sha256 :ecdsa :sha256 :p-256)
-    (:ecdsa-p384-sha384 :ecdsa :sha384 :p-384)
-    (:ecdsa-p521-sha512 :ecdsa :sha512 :p-521)))
+    ,@(loop for (curve tag) in '((:p-256 "P256") (:p-384 "P384") (:p-521 "P521"))
+            nconc (loop for hash in '(:sha1 :sha224 :sha256 :sha384 :sha512)
+                        collect (list (intern (format nil "ECDSA-~a-~a" tag hash) :keyword)
+                                      :ecdsa hash curve)))))
 
 (defparameter +sign-aliases+
   '((:eddsa . :ed25519) (:ps256 . :rsa-pss-sha256) (:ps384 . :rsa-pss-sha384)
@@ -219,6 +220,13 @@ supported by the Ironclad backend" algorithm (length other) other)))
                  #(0 1) (make-array pad :element-type '(unsigned-byte 8) :initial-element #xff)
                  #(0) t*)))
 
+(defun %ecdsa-digest (hash message curve)
+  "HASH of MESSAGE cut to the curve order's size (FIPS 186-5 6.4.1: leftmost bits;
+P-256 and P-384 orders are whole octets, P-521 is longer than any SHA-2)."
+  (let ((d (ironclad:digest-sequence hash message))
+        (n (third (%curve-entry curve))))
+    (if (> (length d) n) (subseq d 0 n) d)))
+
 (defparameter +key-types+
   '((:rsa ironclad:rsa-private-key ironclad:rsa-public-key "an RSA key")
     (:p-256 ironclad:secp256r1-private-key ironclad:secp256r1-public-key "a P-256 key")
@@ -277,13 +285,13 @@ supported by the Ironclad backend" algorithm (length other) other)))
          (ikey (%ironclad-key key spec t))
          (message (%simple message)))
     (destructuring-bind (name kind &optional hash curve) spec
-      (declare (ignore name curve))
+      (declare (ignore name))
       (ecase kind
         (:eddsa (ironclad:sign-message ikey message))
         (:rsa-pss (ironclad:sign-message ikey message :pss hash))
         (:rsa-pkcs1 (ironclad:sign-message
                      ikey (%pkcs1-v15-encode hash message (%modulus-octets ikey))))
-        (:ecdsa (ironclad:sign-message ikey (ironclad:digest-sequence hash message)))))))
+        (:ecdsa (ironclad:sign-message ikey (%ecdsa-digest hash message curve)))))))
 
 (defmethod crypto-protocol:backend-verify
     ((backend ironclad-crypto-backend) algorithm key message signature &key)
@@ -308,7 +316,7 @@ supported by the Ironclad backend" algorithm (length other) other)))
                     (:ecdsa
                      (and (= (length signature) (* 2 (third (%curve-entry curve))))
                           (ironclad:verify-signature
-                           ikey (ironclad:digest-sequence hash message) signature)))))
+                           ikey (%ecdsa-digest hash message curve) signature)))))
               (crypto-protocol:crypto-error (c) (error c))
               (error () nil))
       (error 'crypto-protocol:crypto-authentication-error

@@ -5,4 +5,5 @@
 (:signature "sig-rsa-pkcs1-sha256.bin" :algorithm "SHA256withRSA" :valid t)
 (:signature "sig-rsa-pss-sha256.bin" :algorithm "RSASSA-PSS-SHA256" :valid t)
 (:signature "sig-ed25519.bin" :algorithm "Ed25519" :valid t)
+(:signature "sig-ecdsa-p256-sha384.raw" :algorithm "SHA384withECDSAinP1363Format" :valid t)
 )
