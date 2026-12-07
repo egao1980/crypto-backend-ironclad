@@ -66,7 +66,8 @@ OCI: `ghcr.io/egao1980/cl-systems/crypto-backend-ironclad:0.4.0`
 - 0.4.0: certificates, CSRs, key files and PKCS#12 through crypto-protocol 0.5.0
   (PBKDF2, CBC, random bytes, public-key derivation here). `generate-key-pair`
   returns crypto-protocol key objects; `sign` / `verify` accept them (crypto-protocol#18).
-  More hashes for RSA, Ed448. Java + PyCA gold tests.
+  More hashes for RSA, Ed448, every ECDSA curve / SHA pair (crypto-protocol 0.5.1).
+  Java + PyCA gold tests.
 - 0.3.0: new keys RSA 3072 / EC P-384 (`:rsa`, `:ec :curve`); ECDSA P-384 / P-521;
   post-quantum calls signal `crypto-unsupported`. Needs crypto-protocol 0.4.0.
 - 0.2.3: `generate-key-pair :bits` for RSA; unknown options, crypto-protocol key
