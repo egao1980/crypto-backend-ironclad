@@ -30,8 +30,8 @@
 (deftest ed25519-raw-octet-keys
   (multiple-value-bind (sk pk)
       (crypto-protocol:generate-key-pair :ed25519)
-    (let* ((seed (ironclad:ed25519-key-x sk))
-           (pub (ironclad:ed25519-key-y pk))
+    (let* ((seed (getf (crypto-protocol:key-components sk) :seed))
+           (pub (getf (crypto-protocol:key-components pk) :public))
            (msg #(1 2 3 4))
            (sig (crypto-protocol:sign msg :algorithm :ed25519 :key seed)))
       (ok (crypto-protocol:verify msg sig :algorithm :ed25519 :key pub)))))
@@ -75,7 +75,7 @@
 ;;; #20: backend options and foreign key objects signal crypto conditions.
 
 (defun %rsa-bits (key)
-  (integer-length (getf (ironclad:destructure-private-key key) :n)))
+  (crypto-protocol:key-size key))
 
 (deftest generate-key-pair-options
   (let ((sk (crypto-protocol:generate-key-pair :rsa-pss-sha256 :bits 3072)))
@@ -92,20 +92,19 @@
                'crypto-protocol:crypto-unsupported)
       "an option this backend does not know"))
 
-(deftest crypto-protocol-key-objects-unsupported
-  (let ((sk (make-instance 'crypto-protocol:private-key
-                           :der (make-array 48 :element-type '(unsigned-byte 8)
-                                               :initial-element 0)
-                           :algorithm :ed25519))
-        (pk (make-instance 'crypto-protocol:public-key
-                           :der (make-array 44 :element-type '(unsigned-byte 8)
+(deftest crypto-protocol-key-objects
+  "Since 0.4.0 keys are crypto-protocol objects; a broken one is a format error."
+  (let ((sk (make-instance (quote crypto-protocol:private-key)
+                           :der (make-array 48 :element-type (quote (unsigned-byte 8))
                                                :initial-element 0)
                            :algorithm :ed25519)))
     (ok (signals (crypto-protocol:sign #(1 2 3) :algorithm :ed25519 :key sk)
-                 'crypto-protocol:crypto-unsupported))
-    (ok (signals (crypto-protocol:verify #(1 2 3) (make-array 64 :initial-element 0)
-                                         :algorithm :ed25519 :key pk)
-                 'crypto-protocol:crypto-unsupported))))
+                 (quote crypto-protocol:crypto-format-error))))
+  (multiple-value-bind (sk pk) (crypto-protocol:generate-key-pair :ed25519)
+    (ok (typep sk (quote crypto-protocol:private-key)))
+    (ok (typep pk (quote crypto-protocol:public-key)))
+    (ok (crypto-protocol:verify #(1) (crypto-protocol:sign #(1) :key sk) :key pk)
+        "algorithm from the key")))
 
 (deftest wrong-key-type-is-key-error
   (let ((ed (crypto-protocol:generate-key-pair :ed25519)))
