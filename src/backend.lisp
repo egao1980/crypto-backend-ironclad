@@ -103,7 +103,7 @@
                :message "AEAD authentication tag mismatch")))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Signatures (Ed25519 / RSA-PSS / ECDSA P-256 / RSA-PKCS1)
+;;; Signatures (Ed25519 / RSA-PSS / ECDSA P-256, P-384, P-521 / RSA-PKCS1)
 ;;; ---------------------------------------------------------------------------
 
 (defparameter +sha256-digestinfo-prefix+
@@ -177,21 +177,56 @@ the Ironclad backend signs with Ironclad keys only (crypto-protocol#18)"
                     (:ecdsa-p256-sha256 . :ecdsa-p256-sha256)
                     (:es256 . :ecdsa-p256-sha256)
                     (:secp256r1 . :ecdsa-p256-sha256)
+                    (:ecdsa-p384-sha384 . :ecdsa-p384-sha384)
+                    (:es384 . :ecdsa-p384-sha384)
+                    (:secp384r1 . :ecdsa-p384-sha384)
+                    (:ecdsa-p521-sha512 . :ecdsa-p521-sha512)
+                    (:es512 . :ecdsa-p521-sha512)
+                    (:secp521r1 . :ecdsa-p521-sha512)
                     (:rsa-pkcs1-sha256 . :rsa-pkcs1-sha256)
                     (:rs256 . :rsa-pkcs1-sha256))
                   :test #'eq))
-      (error 'crypto-protocol:crypto-unsupported
-             :message (format nil "unsupported signature algorithm ~s" algorithm))))
+      (%unsupported-algorithm algorithm)))
+
+(defun %unsupported-algorithm (algorithm)
+  (error 'crypto-protocol:crypto-unsupported
+         :message (if (or (crypto-protocol:pq-signature-algorithm-p algorithm)
+                          (crypto-protocol:kem-algorithm-p algorithm))
+                      (format nil "post-quantum ~s is not in the Ironclad backend; ~
+use crypto-backend-openssl" algorithm)
+                      (format nil "unsupported signature algorithm ~s" algorithm))))
+
+(defparameter +ec-curves+
+  '((:p-256 . :ecdsa-p256-sha256) (:p-384 . :ecdsa-p384-sha384)
+    (:p-521 . :ecdsa-p521-sha512))
+  "Curves for :ec key generation and the ECDSA algorithm each one signs with.")
+
+(defun %keygen-algorithm (algorithm curve)
+  "ALGORITHM as a signature algorithm: :rsa → RSA-PSS keys, :ec / :ecdsa →
+ECDSA on CURVE (default crypto-protocol:*default-ec-curve*)."
+  (case algorithm
+    ((:rsa :rsa-pss) :rsa-pss-sha256)
+    ((:ec :ecdsa)
+     (let ((curve (or curve crypto-protocol:*default-ec-curve*)))
+       (or (cdr (assoc curve +ec-curves+))
+           (error 'crypto-protocol:crypto-unsupported
+                  :message (format nil "curve ~s is not in the Ironclad backend (~{~s~^ ~})"
+                                   curve (mapcar #'car +ec-curves+))))))
+    (t (%normalize-sign-algorithm algorithm))))
 
 (defmethod crypto-protocol:backend-generate-key-pair
     ((backend ironclad-crypto-backend) algorithm
-     &rest options &key (bits nil bits-p) &allow-other-keys)
-  "Options: :BITS (RSA only, integer >= 2048, default 2048).  Any other
-option is CRYPTO-UNSUPPORTED."
+     &rest options &key (bits nil bits-p) (curve nil curve-p) &allow-other-keys)
+  "Options: :BITS (RSA only, integer >= 1024, default 3072; crypto-protocol
+signals CRYPTO-WEAK-KEY under 2048 first), :CURVE (:ec only: :p-256, :p-384
+default, :p-521). Any other option is CRYPTO-UNSUPPORTED."
   (declare (ignore backend))
-  (let ((algorithm (%normalize-sign-algorithm algorithm))
+  (when (and curve-p (not (member algorithm '(:ec :ecdsa))))
+    (error 'crypto-protocol:crypto-unsupported
+           :message (format nil "generate-key-pair ~s: :curve is for :ec only" algorithm)))
+  (let ((algorithm (%keygen-algorithm algorithm curve))
         (other (loop for (k nil) on options by #'cddr
-                     unless (eq k :bits) collect k)))
+                     unless (member k '(:bits :curve)) collect k)))
     (when other
       (error 'crypto-protocol:crypto-unsupported
              :message (format nil "generate-key-pair ~s: option~p ~{~s~^, ~} not ~
@@ -199,16 +234,20 @@ supported by the Ironclad backend" algorithm (length other) other)))
     (when (and bits-p (not (member algorithm '(:rsa-pss-sha256 :rsa-pkcs1-sha256))))
       (error 'crypto-protocol:crypto-unsupported
              :message (format nil "generate-key-pair ~s: :bits is for RSA only" algorithm)))
-    (when (and bits-p (not (typep bits '(integer 2048))))
+    (when (and bits-p (not (typep bits '(integer 1024))))
       (error 'crypto-protocol:crypto-key-error
-             :message (format nil "RSA :bits must be an integer >= 2048, got ~s" bits)))
+             :message (format nil "RSA :bits must be an integer >= 1024, got ~s" bits)))
     (ecase algorithm
       (:ed25519
        (ironclad:generate-key-pair :ed25519))
       ((:rsa-pss-sha256 :rsa-pkcs1-sha256)
-       (ironclad:generate-key-pair :rsa :num-bits (or bits 2048)))
+       (ironclad:generate-key-pair :rsa :num-bits (or bits crypto-protocol:*default-rsa-bits*)))
       (:ecdsa-p256-sha256
-       (ironclad:generate-key-pair :secp256r1)))))
+       (ironclad:generate-key-pair :secp256r1))
+      (:ecdsa-p384-sha384
+       (ironclad:generate-key-pair :secp384r1))
+      (:ecdsa-p521-sha512
+       (ironclad:generate-key-pair :secp521r1)))))
 
 (defmethod crypto-protocol:backend-sign
     ((backend ironclad-crypto-backend) algorithm key message &key)
@@ -226,7 +265,15 @@ supported by the Ironclad backend" algorithm (length other) other)))
     (:ecdsa-p256-sha256
      (%check-key key 'ironclad:secp256r1-private-key algorithm
                  "an Ironclad secp256r1 private key")
-     (ironclad:sign-message key (ironclad:digest-sequence :sha256 (%simple message))))))
+     (ironclad:sign-message key (ironclad:digest-sequence :sha256 (%simple message))))
+    (:ecdsa-p384-sha384
+     (%check-key key 'ironclad:secp384r1-private-key algorithm
+                 "an Ironclad secp384r1 private key")
+     (ironclad:sign-message key (ironclad:digest-sequence :sha384 (%simple message))))
+    (:ecdsa-p521-sha512
+     (%check-key key 'ironclad:secp521r1-private-key algorithm
+                 "an Ironclad secp521r1 private key")
+     (ironclad:sign-message key (ironclad:digest-sequence :sha512 (%simple message))))))
 
 (defmethod crypto-protocol:backend-verify
     ((backend ironclad-crypto-backend) algorithm key message signature &key)
@@ -257,6 +304,18 @@ supported by the Ironclad backend" algorithm (length other) other)))
                  (ironclad:verify-signature
                   key
                   (ironclad:digest-sequence :sha256 (%simple message))
+                  (%simple signature)))
+                (:ecdsa-p384-sha384
+                 (%check-key key 'ironclad:secp384r1-public-key :ecdsa-p384-sha384
+                             "an Ironclad secp384r1 public key")
+                 (ironclad:verify-signature
+                  key (ironclad:digest-sequence :sha384 (%simple message))
+                  (%simple signature)))
+                (:ecdsa-p521-sha512
+                 (%check-key key 'ironclad:secp521r1-public-key :ecdsa-p521-sha512
+                             "an Ironclad secp521r1 public key")
+                 (ironclad:verify-signature
+                  key (ironclad:digest-sequence :sha512 (%simple message))
                   (%simple signature))))))
         (unless ok
           (error 'crypto-protocol:crypto-authentication-error

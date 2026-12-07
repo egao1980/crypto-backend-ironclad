@@ -1,9 +1,9 @@
 (defsystem "crypto-backend-ironclad"
-  :version "0.2.3"
+  :version "0.3.0"
   :description "Ironclad backend for crypto-protocol and secrets-protocol (incl. signatures)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("crypto-protocol" "secrets-protocol" "ironclad" "babel")
+  :depends-on ((:version "crypto-protocol" "0.4.0") "secrets-protocol" "ironclad" "babel")
 
   :serial t
   :pathname "src"
@@ -22,6 +22,7 @@
                (:file "vectors/wycheproof-ecdsa-p256")
                (:file "backend-test")
                (:file "sign-test")
+               (:file "defaults-test")
                (:file "secrets-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
