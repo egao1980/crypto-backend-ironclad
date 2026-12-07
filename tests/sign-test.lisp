@@ -71,3 +71,59 @@
                                              :key pk)
                      'crypto-protocol:crypto-authentication-error)
             id))))
+
+;;; #20: backend options and foreign key objects signal crypto conditions.
+
+(defun %rsa-bits (key)
+  (integer-length (getf (ironclad:destructure-private-key key) :n)))
+
+(deftest generate-key-pair-options
+  (let ((sk (crypto-protocol:generate-key-pair :rsa-pss-sha256 :bits 3072)))
+    (ok (= 3072 (%rsa-bits sk)) ":bits sets the RSA size"))
+  (ok (signals (crypto-protocol:generate-key-pair :rsa-pss-sha256 :bits 1024)
+               'crypto-protocol:crypto-key-error)
+      "RSA under 2048 bits")
+  (ok (signals (crypto-protocol:generate-key-pair :rsa-pss-sha256 :bits "big")
+               'crypto-protocol:crypto-key-error))
+  (ok (signals (crypto-protocol:generate-key-pair :ed25519 :bits 256)
+               'crypto-protocol:crypto-unsupported)
+      ":bits only for RSA")
+  (ok (signals (crypto-protocol:generate-key-pair :ecdsa-p256-sha256 :curve :p-384)
+               'crypto-protocol:crypto-unsupported)
+      "an option this backend does not know"))
+
+(deftest crypto-protocol-key-objects-unsupported
+  (let ((sk (make-instance 'crypto-protocol:private-key
+                           :der (make-array 48 :element-type '(unsigned-byte 8)
+                                               :initial-element 0)
+                           :algorithm :ed25519))
+        (pk (make-instance 'crypto-protocol:public-key
+                           :der (make-array 44 :element-type '(unsigned-byte 8)
+                                               :initial-element 0)
+                           :algorithm :ed25519)))
+    (ok (signals (crypto-protocol:sign #(1 2 3) :algorithm :ed25519 :key sk)
+                 'crypto-protocol:crypto-unsupported))
+    (ok (signals (crypto-protocol:verify #(1 2 3) (make-array 64 :initial-element 0)
+                                         :algorithm :ed25519 :key pk)
+                 'crypto-protocol:crypto-unsupported))))
+
+(deftest wrong-key-type-is-key-error
+  (let ((ed (crypto-protocol:generate-key-pair :ed25519)))
+    (dolist (algorithm '(:rsa-pss-sha256 :rsa-pkcs1-sha256 :ecdsa-p256-sha256))
+      (testing (string algorithm)
+        (ok (signals (crypto-protocol:sign #(1 2 3) :algorithm algorithm :key ed)
+                     'crypto-protocol:crypto-key-error))))
+    (ok (signals (crypto-protocol:sign #(1 2 3) :algorithm :ed25519 :key :nope)
+                 'crypto-protocol:crypto-key-error))
+    (ok (signals (crypto-protocol:verify #(1 2 3) (make-array 64 :initial-element 0)
+                                         :algorithm :ed25519 :key 42)
+                 'crypto-protocol:crypto-key-error))))
+
+(deftest verify-wrong-key-type-is-key-error
+  (multiple-value-bind (sk pk) (crypto-protocol:generate-key-pair :ed25519)
+    (declare (ignore sk))
+    (dolist (algorithm '(:rsa-pss-sha256 :rsa-pkcs1-sha256 :ecdsa-p256-sha256))
+      (testing (string algorithm)
+        (ok (signals (crypto-protocol:verify #(1 2 3) (make-array 64 :initial-element 0)
+                                             :algorithm algorithm :key pk)
+                     'crypto-protocol:crypto-key-error))))))
