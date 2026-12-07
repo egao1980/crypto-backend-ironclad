@@ -129,18 +129,35 @@
    (or (getf (ignore-errors (ironclad:destructure-private-key key)) :n)
        (getf (ironclad:destructure-public-key key) :n))))
 
+(defun %key-type-error (key algorithm wanted)
+  "KEY does not fit ALGORITHM.  A crypto-protocol key object (from
+LOAD-PRIVATE-KEY or crypto-backend-openssl) is CRYPTO-UNSUPPORTED here."
+  (if (typep key 'crypto-protocol:crypto-key)
+      (error 'crypto-protocol:crypto-unsupported
+             :message (format nil "~a: ~s is a crypto-protocol key object; ~
+the Ironclad backend signs with Ironclad keys only (crypto-protocol#18)"
+                              algorithm key))
+      (error 'crypto-protocol:crypto-key-error
+             :message (format nil "~a needs ~a, got ~s" algorithm wanted key))))
+
+(defun %check-key (key type algorithm wanted)
+  (unless (typep key type)
+    (%key-type-error key algorithm wanted))
+  key)
+
 (defun %coerce-ed25519-private (key)
-  (etypecase key
+  (typecase key
     (ironclad:ed25519-private-key key)
     ((vector (unsigned-byte 8))
      (let ((seed (if (= (length key) 64) (subseq key 0 32) (%simple key))))
        (unless (= (length seed) 32)
          (error 'crypto-protocol:crypto-key-error
                 :message "ed25519 private key must be 32 (or 64) octets"))
-       (ironclad:make-private-key :ed25519 :x seed)))))
+       (ironclad:make-private-key :ed25519 :x seed)))
+    (t (%key-type-error key :ed25519 "an Ironclad Ed25519 private key or a 32-octet seed"))))
 
 (defun %coerce-ed25519-public (key)
-  (etypecase key
+  (typecase key
     (ironclad:ed25519-public-key key)
     (ironclad:ed25519-private-key
      (ironclad:make-public-key :ed25519 :y (ironclad:ed25519-key-y key)))
@@ -148,7 +165,8 @@
      (unless (= (length key) 32)
        (error 'crypto-protocol:crypto-key-error
               :message "ed25519 public key must be 32 octets"))
-     (ironclad:make-public-key :ed25519 :y (%simple key)))))
+     (ironclad:make-public-key :ed25519 :y (%simple key)))
+    (t (%key-type-error key :ed25519 "an Ironclad Ed25519 key or 32 public octets"))))
 
 (defun %normalize-sign-algorithm (algorithm)
   (or (cdr (assoc algorithm
@@ -166,15 +184,31 @@
              :message (format nil "unsupported signature algorithm ~s" algorithm))))
 
 (defmethod crypto-protocol:backend-generate-key-pair
-    ((backend ironclad-crypto-backend) algorithm &key)
+    ((backend ironclad-crypto-backend) algorithm
+     &rest options &key (bits nil bits-p) &allow-other-keys)
+  "Options: :BITS (RSA only, integer >= 2048, default 2048).  Any other
+option is CRYPTO-UNSUPPORTED."
   (declare (ignore backend))
-  (ecase (%normalize-sign-algorithm algorithm)
-    (:ed25519
-     (ironclad:generate-key-pair :ed25519))
-    ((:rsa-pss-sha256 :rsa-pkcs1-sha256)
-     (ironclad:generate-key-pair :rsa :num-bits 2048))
-    (:ecdsa-p256-sha256
-     (ironclad:generate-key-pair :secp256r1))))
+  (let ((algorithm (%normalize-sign-algorithm algorithm))
+        (other (loop for (k nil) on options by #'cddr
+                     unless (eq k :bits) collect k)))
+    (when other
+      (error 'crypto-protocol:crypto-unsupported
+             :message (format nil "generate-key-pair ~s: option~p ~{~s~^, ~} not ~
+supported by the Ironclad backend" algorithm (length other) other)))
+    (when (and bits-p (not (member algorithm '(:rsa-pss-sha256 :rsa-pkcs1-sha256))))
+      (error 'crypto-protocol:crypto-unsupported
+             :message (format nil "generate-key-pair ~s: :bits is for RSA only" algorithm)))
+    (when (and bits-p (not (typep bits '(integer 2048))))
+      (error 'crypto-protocol:crypto-key-error
+             :message (format nil "RSA :bits must be an integer >= 2048, got ~s" bits)))
+    (ecase algorithm
+      (:ed25519
+       (ironclad:generate-key-pair :ed25519))
+      ((:rsa-pss-sha256 :rsa-pkcs1-sha256)
+       (ironclad:generate-key-pair :rsa :num-bits (or bits 2048)))
+      (:ecdsa-p256-sha256
+       (ironclad:generate-key-pair :secp256r1)))))
 
 (defmethod crypto-protocol:backend-sign
     ((backend ironclad-crypto-backend) algorithm key message &key)
@@ -183,11 +217,15 @@
     (:ed25519
      (ironclad:sign-message (%coerce-ed25519-private key) (%simple message)))
     (:rsa-pss-sha256
+     (%check-key key 'ironclad:rsa-private-key algorithm "an Ironclad RSA private key")
      (ironclad:sign-message key (%simple message) :pss :sha256))
     (:rsa-pkcs1-sha256
+     (%check-key key 'ironclad:rsa-private-key algorithm "an Ironclad RSA private key")
      (let ((encoded (%pkcs1-v15-encode message (length (%rsa-modulus-octets key)))))
        (ironclad:sign-message key encoded)))
     (:ecdsa-p256-sha256
+     (%check-key key 'ironclad:secp256r1-private-key algorithm
+                 "an Ironclad secp256r1 private key")
      (ironclad:sign-message key (ironclad:digest-sequence :sha256 (%simple message))))))
 
 (defmethod crypto-protocol:backend-verify
@@ -201,15 +239,21 @@
                                             (%simple message)
                                             (%simple signature)))
                 (:rsa-pss-sha256
+                 (%check-key key 'ironclad:rsa-public-key :rsa-pss-sha256
+                             "an Ironclad RSA public key")
                  (ironclad:verify-signature key (%simple message)
                                             (%simple signature)
                                             :pss :sha256))
                 (:rsa-pkcs1-sha256
+                 (%check-key key 'ironclad:rsa-public-key :rsa-pkcs1-sha256
+                             "an Ironclad RSA public key")
                  (ironclad:verify-signature
                   key
                   (%pkcs1-v15-encode message (length (%rsa-modulus-octets key)))
                   (%simple signature)))
                 (:ecdsa-p256-sha256
+                 (%check-key key 'ironclad:secp256r1-public-key :ecdsa-p256-sha256
+                             "an Ironclad secp256r1 public key")
                  (ironclad:verify-signature
                   key
                   (ironclad:digest-sequence :sha256 (%simple message))
