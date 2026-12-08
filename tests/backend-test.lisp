@@ -45,3 +45,30 @@
 
 (deftest generate-key-length
   (ok (= 32 (length (crypto-protocol:generate-key)))))
+
+(deftest builtin-sha256-matches-ironclad
+  "crypto-protocol 0.6.0 has a built-in SHA-256 / HMAC-SHA256 (backend NIL).
+Ironclad, when loaded, takes over; both must give the same octets."
+  (ok (typep crypto-protocol:*crypto-backend* 'crypto-backend-ironclad:ironclad-crypto-backend)
+      "ironclad is the current backend")
+  (let ((bad 0) (state (make-random-state t)))
+    (flet ((octets (n)
+             (let ((v (make-array n :element-type '(unsigned-byte 8))))
+               (dotimes (i n v) (setf (aref v i) (random 256 state))))))
+      (dolist (n (append (loop for n from 0 to 260 collect n) '(1000 4099 65536 100003)))
+        (let* ((msg (octets n))
+               (key (octets (mod (* n 7) 150)))
+               (mine (crypto-protocol:make-hasher nil :sha256))
+               (theirs (crypto-protocol:make-hasher crypto-protocol:*crypto-backend* :sha256))
+               (cut (floor n 3)))
+          (dolist (ctx (list mine theirs))
+            (crypto-protocol:update! ctx msg :end cut)
+            (crypto-protocol:update! ctx msg :start cut))
+          (unless (and (equalp (crypto-protocol:digest msg)
+                               (crypto-protocol:digest msg :backend nil))
+                       (equalp (crypto-protocol:hmac key msg)
+                               (crypto-protocol:hmac key msg :backend nil))
+                       (equalp (crypto-protocol:finalize mine)
+                               (crypto-protocol:finalize theirs)))
+            (incf bad)))))
+    (ok (zerop bad) (format nil "~d lengths where built-in and ironclad differ" bad))))
