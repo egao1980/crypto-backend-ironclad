@@ -16,7 +16,7 @@
   :in-order-to ((test-op (test-op "crypto-backend-ironclad/tests"))))
 
 (defsystem "crypto-backend-ironclad/tests"
-  :depends-on ("crypto-backend-ironclad" (:version "crypto-protocol" "0.6.0") "ironclad" "rove" (:version "ip-protocol" "0.1.1"))
+  :depends-on ("crypto-backend-ironclad" (:version "crypto-protocol" "0.7.0") "ironclad" "rove" (:version "ip-protocol" "0.1.1"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
