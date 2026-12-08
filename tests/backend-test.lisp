@@ -72,3 +72,29 @@ Ironclad, when loaded, takes over; both must give the same octets."
                                (crypto-protocol:finalize theirs)))
             (incf bad)))))
     (ok (zerop bad) (format nil "~d lengths where built-in and ironclad differ" bad))))
+
+(deftest builtin-sha512-matches-ironclad
+  "crypto-protocol 0.7.0 has a built-in SHA-512 / HMAC-SHA512 (backend NIL),
+u64 words on SBCL, 32-bit halves on the other Lisps. Ironclad must give the
+same octets on each."
+  (let ((bad 0) (state (make-random-state t)))
+    (flet ((octets (n)
+             (let ((v (make-array n :element-type '(unsigned-byte 8))))
+               (dotimes (i n v) (setf (aref v i) (random 256 state))))))
+      (dolist (n (append (loop for n from 0 to 400 collect n) '(1000 4099 65536 100003)))
+        (let* ((msg (octets n))
+               (key (octets (mod (* n 7) 300)))
+               (mine (crypto-protocol:make-hasher nil :sha512))
+               (theirs (crypto-protocol:make-hasher crypto-protocol:*crypto-backend* :sha512))
+               (cut (floor n 3)))
+          (dolist (ctx (list mine theirs))
+            (crypto-protocol:update! ctx msg :end cut)
+            (crypto-protocol:update! ctx msg :start cut))
+          (unless (and (equalp (crypto-protocol:digest msg :algorithm :sha512)
+                               (crypto-protocol:digest msg :algorithm :sha512 :backend nil))
+                       (equalp (crypto-protocol:hmac key msg :algorithm :sha512)
+                               (crypto-protocol:hmac key msg :algorithm :sha512 :backend nil))
+                       (equalp (crypto-protocol:finalize mine)
+                               (crypto-protocol:finalize theirs)))
+            (incf bad)))))
+    (ok (zerop bad) (format nil "~d lengths where built-in and ironclad differ" bad))))
