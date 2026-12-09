@@ -1,7 +1,7 @@
 (defsystem "crypto-backend-ironclad"
   :version "0.4.0"
   :description "Ironclad backend for crypto-protocol and secrets-protocol: signatures, certificates, key files and PKCS#12 in pure Lisp"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "crypto-protocol" "0.5.1") "secrets-protocol" "ironclad" "babel")
 
