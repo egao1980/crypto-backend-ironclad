@@ -32,11 +32,13 @@
 (deftest uuid-v4-bits-from-octets
   ;; All-ones and all-zeros input: only the version and variant bits change.
   (ok (string= "ffffffff-ffff-4fff-bfff-ffffffffffff"
-               (crypto-backend-ironclad::make-uuid-v4
-                (make-array 16 :element-type '(unsigned-byte 8) :initial-element #xff))))
+               (secrets-protocol:make-uuid-v4
+                :random-bytes (make-array 16 :element-type '(unsigned-byte 8)
+                                             :initial-element #xff))))
   (ok (string= "00000000-0000-4000-8000-000000000000"
-               (crypto-backend-ironclad::make-uuid-v4
-                (make-array 16 :element-type '(unsigned-byte 8) :initial-element 0)))))
+               (secrets-protocol:make-uuid-v4
+                :random-bytes (make-array 16 :element-type '(unsigned-byte 8)
+                                             :initial-element 0)))))
 
 (deftest uuid-v4-unique
   (let ((seen (make-hash-table :test 'equal)))
@@ -97,10 +99,16 @@ in the Java / PyCA vectors (gold-test)."
     (ng (secrets-protocol:verify-password "wrong" hash))))
 
 (deftest password-default-cost
-  "The protocol default (:argon2i) costs 19 MiB, 3 passes."
+  "The protocol default (:argon2id) costs 19 MiB, 2 passes; so does the backend's own."
   (multiple-value-bind (alg params) (hash-params (secrets-protocol:hash-password "s3cret"))
-    (ok (string= "argon2i" alg))
-    (ok (string= "m=19456,t=3" params))))
+    (ok (string= "argon2id" alg))
+    (ok (string= "m=19456,t=2" params)))
+  (multiple-value-bind (alg params)
+      (hash-params (secrets-protocol:backend-password-hash
+                    secrets-protocol:*secrets-backend*
+                    (coerce #(115 51 99) '(simple-array (unsigned-byte 8) (*)))))
+    (ok (string= "argon2id" alg))
+    (ok (string= "m=19456,t=2" params))))
 
 (deftest password-old-default-verifies
   "Rows written by 0.4.0 (argon2i, m=16, t=2; PBKDF2 100k) still verify."
@@ -108,6 +116,48 @@ in the Java / PyCA vectors (gold-test)."
                           "48bc5a25df00e72a330d2159ff662487508c29644a298c3986cddd3d366e0a57")))
     (ok (secrets-protocol:verify-password "hunter2" old))
     (ng (secrets-protocol:verify-password "hunter3" old))))
+
+(defun stored-hash (alg params)
+  "A well-formed stored hash with ALG and PARAMS and dummy salt and digest."
+  (format nil "~a$~a$0011223344556677$00112233445566778899aabbccddeeff" alg params))
+
+(deftest-parametrize password-needs-rehash
+    ((alg params algorithm expected why)
+     ("argon2i" "m=16,t=2" :argon2id t "0.4.0 default: other algorithm, lower cost")
+     ("argon2i" "m=19456,t=3" :argon2id t "0.5.0 default: other algorithm")
+     ("argon2i" "m=19456,t=3" :argon2i nil "argon2i at its cost")
+     ("argon2i" "m=19456,t=2" :argon2i t "argon2i, one pass short")
+     ("argon2id" "m=19456,t=2" :argon2id nil "current")
+     ("argon2id" "m=65536,t=3" :argon2id nil "above the cost")
+     ("argon2id" "m=19455,t=2" :argon2id t "memory below")
+     ("argon2id" "m=19456,t=1" :argon2id t "passes below")
+     ("argon2id" "m=19456,t=2" :pbkdf2 t "pbkdf2 asked")
+     ("pbkdf2-sha256" "i=100000" :argon2id t "0.4.0 PBKDF2 row")
+     ("pbkdf2-sha256" "i=100000" :pbkdf2 t "0.4.0 PBKDF2 count")
+     ("pbkdf2-sha256" "i=600000" :pbkdf2 nil "OWASP count")
+     ("pbkdf2-sha256" "i=600000" :pbkdf2-sha256 nil "OWASP count, full name"))
+  (ok (eq expected (secrets-protocol:password-needs-rehash
+                    (stored-hash alg params) :algorithm algorithm))
+      why))
+
+(deftest password-needs-rehash-fresh-hash
+  (ng (secrets-protocol:password-needs-rehash (secrets-protocol:hash-password "s3cret")))
+  (ok (secrets-protocol:password-needs-rehash
+       (concatenate 'string "argon2i$m=16,t=2$0102030405060708090a0b0c0d0e0f10$"
+                    "48bc5a25df00e72a330d2159ff662487508c29644a298c3986cddd3d366e0a57"))))
+
+(deftest password-needs-rehash-errors
+  (ok (signals (secrets-protocol:password-needs-rehash "bcrypt$a$00$00")
+               'secrets-protocol:secrets-error)
+      "malformed")
+  (ok (signals (secrets-protocol:password-needs-rehash
+                (stored-hash "argon2id" "m=99999999,t=2"))
+               'secrets-protocol:secrets-error)
+      "over the cap")
+  (ok (signals (secrets-protocol:password-needs-rehash
+                (stored-hash "argon2id" "m=19456,t=2") :algorithm :scrypt)
+               'secrets-protocol:secrets-error)
+      "unsupported algorithm"))
 
 (deftest-parametrize password-malformed-hash
     ((hash why)
