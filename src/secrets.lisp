@@ -4,27 +4,10 @@
 ;;; Not a separate "os" backend: entropy comes from Ironclad's OS PRNG.
 
 (defmethod secrets-protocol:backend-random-bytes ((backend ironclad-crypto-backend) n)
+  "N octets from Ironclad's OS PRNG. secrets-protocol's default BACKEND-UUID
+builds UUID v4 / v7 from them (never CL RANDOM)."
   (declare (ignore backend))
   (ironclad:random-data n))
-
-;;; RFC 9562 §5.4: 122 CSPRNG bits, version nibble 4, variant 10xx.
-;;; Never CL RANDOM: a fresh image's *RANDOM-STATE* repeats across processes.
-(defun make-uuid-v4 (octets)
-  "UUID v4 string from 16 random OCTETS (version and variant bits set)."
-  (check-type octets (vector (unsigned-byte 8) 16))
-  (let ((octets (copy-seq octets)))
-    (setf (aref octets 6) (logior (logand (aref octets 6) #x0f) #x40)
-          (aref octets 8) (logior (logand (aref octets 8) #x3f) #x80))
-    (secrets-protocol::%uuid-string octets)))
-
-(defmethod secrets-protocol:backend-uuid ((backend ironclad-crypto-backend) &key (version :v4))
-  (declare (ignore backend))
-  (ecase version
-    ((:v4 :4)
-     (make-uuid-v4 (ironclad:random-data 16)))
-    ((:v7 :7)
-     (secrets-protocol:make-uuid-v7
-      :random-bytes (ironclad:random-data 10)))))
 
 (defun %hex (octets)
   (with-output-to-string (s)
@@ -107,18 +90,21 @@ others, each value a decimal within its bounds. Interns nothing."
       (error 'secrets-protocol:secrets-error
              :message (format nil "~(~a~) parameters not supported" kind)))))
 
+(defun %scheme-for (algorithm)
+  "The *PASSWORD-SCHEMES* entry for ALGORITHM (:pbkdf2 = :pbkdf2-sha256)."
+  (let ((kind (if (eq algorithm :pbkdf2) :pbkdf2-sha256 algorithm)))
+    (or (assoc kind *password-schemes*)
+        (error 'secrets-protocol:secrets-error
+               :message (format nil "unsupported password hash algorithm ~s" algorithm)))))
+
 (defmethod secrets-protocol:backend-password-hash
-    ((backend ironclad-crypto-backend) password &key (algorithm :argon2i))
+    ((backend ironclad-crypto-backend) password &key (algorithm :argon2id))
   (declare (ignore backend))
   (let* ((password (coerce password '(simple-array (unsigned-byte 8) (*))))
-         (kind (if (eq algorithm :pbkdf2) :pbkdf2-sha256 algorithm))
-         (scheme (or (assoc kind *password-schemes*)
-                     (error 'secrets-protocol:secrets-error
-                            :message (format nil "unsupported password hash algorithm ~s"
-                                             algorithm))))
+         (scheme (%scheme-for algorithm))
          (costs (mapcar #'fourth (third scheme)))
          (salt (ironclad:random-data 16))
-         (digest (%derive kind costs password salt 32)))
+         (digest (%derive (first scheme) costs password salt 32)))
     (%encode-hash (second scheme)
                   (format nil "~{~(~a~)=~d~^,~}"
                           (loop for (key) in (third scheme)
@@ -134,3 +120,13 @@ others, each value a decimal within its bounds. Interns nothing."
       (secrets-protocol:constant-time-equal
        (%derive (first scheme) parameters password salt (length expected))
        expected))))
+
+(defmethod secrets-protocol:backend-password-needs-rehash
+    ((backend ironclad-crypto-backend) hash &key (algorithm :argon2id))
+  (declare (ignore backend))
+  (let ((wanted (%scheme-for algorithm)))
+    (multiple-value-bind (scheme parameters) (%parse-hash hash)
+      (or (not (eq scheme wanted))
+          (loop for (nil nil nil cost) in (third scheme)
+                for value in parameters
+                thereis (< value cost))))))

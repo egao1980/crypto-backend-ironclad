@@ -10,15 +10,20 @@ One ASDF system, one instance bound to both `*crypto-backend*` and `*secrets-bac
 ```lisp
 (asdf:load-system "crypto-backend-ironclad")
 (stack-crypto:seal pt :key (stack-secrets:random-bytes 32))
-(stack-secrets:hash-password "s3cret")                       ; argon2i, 19 MiB, 3 passes
-(stack-secrets:hash-password "s3cret" :algorithm :argon2id)  ; argon2id, 19 MiB, 2 passes
+(stack-secrets:hash-password "s3cret")                       ; argon2id, 19 MiB, 2 passes
+(stack-secrets:hash-password "s3cret" :algorithm :argon2i)   ; argon2i, 19 MiB, 3 passes
+;; after a successful verify-password: T for an older algorithm or a lower cost
+(stack-secrets:password-needs-rehash stored)                 ; then hash again and store
 ```
 
 Password hashes are `alg$params$salt$digest`: `argon2id` (m=19456 KiB, t=2,
 the OWASP minimum), `argon2i` (m=19456, t=3), `pbkdf2-sha256` (i=600000).
 `verify-password` reads hashes from older versions; a malformed or
 out-of-bounds stored hash (m over 256 MiB, t over 16, i over 2M) signals
-`secrets-error`. AEAD tags (`aead-decrypt :tag`) must be 16 octets.
+`secrets-error`. `password-needs-rehash` is T when the stored hash uses
+another algorithm than the one asked for (default `:argon2id`) or a parameter
+below the cost above. On ABCL prefer Argon2id: PBKDF2 at 600k takes minutes
+there (#31). AEAD tags (`aead-decrypt :tag`) must be 16 octets.
 
 Signatures: `:ed25519`, `:rsa-pss-sha256`, `:ecdsa-p256-sha256`, `:ecdsa-p384-sha384`,
 `:ecdsa-p521-sha512`, `:rsa-pkcs1-sha256` (JWT aliases `:eddsa` / `:ps256` /
@@ -66,9 +71,14 @@ verify. Lisp-made ones (`tests/fixtures/lisp-made/`) are read and verified by
 the JDK (`java-gold.sexp`, `java-verify.sexp`); `tests/java/check.sh` re-runs
 that in CI. ML-DSA is OpenSSL-only: `crypto-unsupported` here.
 
-OCI: `ghcr.io/egao1980/cl-systems/crypto-backend-ironclad:0.5.0`
+OCI: `ghcr.io/egao1980/cl-systems/crypto-backend-ironclad:0.6.0`
 
 ## Changes
+
+- 0.6.0: needs crypto-protocol 0.11.0 and secrets-protocol 0.2.0.
+  `password-needs-rehash` (#32). The backend's own default is `:argon2id`, like
+  the protocol's. UUIDs come from secrets-protocol's default `backend-uuid` (same
+  bits, Ironclad's CSPRNG); no internal protocol calls. babel dropped (unused).
 
 - 0.5.0 (2026-12 review fixes): `aead-decrypt` refuses tags that are not 16
   octets with `crypto-authentication-error` (Ironclad's GCM accepted a short or
