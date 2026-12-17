@@ -64,21 +64,29 @@
     (ok (find (char u 19) "89ab"))
     (ok (not (string= u (secrets-protocol:uuid :version :v7))))))
 
+(defun hash-params (hash)
+  "\"alg$params$salt$digest\" → (values alg params)."
+  (let* ((a (position #\$ hash))
+         (b (position #\$ hash :start (1+ a))))
+    (values (subseq hash 0 a) (subseq hash (1+ a) b))))
+
 (deftest password-argon2i-roundtrip
   (let* ((hash (secrets-protocol:hash-password "s3cret" :algorithm :argon2i)))
     (ok (secrets-protocol:verify-password "s3cret" hash))
     (ng (secrets-protocol:verify-password "wrong" hash))))
 
 (deftest password-pbkdf2-roundtrip
-  (let* ((hash (secrets-protocol:hash-password "s3cret" :algorithm :pbkdf2-sha256)))
+  "PBKDF2-HMAC-SHA256 at the OWASP 600k. Its verify path at small counts is
+in the Java / PyCA vectors (gold-test)."
+  #+abcl
+  (skip "PBKDF2 at 600k iterations takes about 9 minutes per call on ABCL")
+  #-abcl
+  (let ((hash (secrets-protocol:hash-password "s3cret" :algorithm :pbkdf2-sha256)))
+    (multiple-value-bind (alg params) (hash-params hash)
+      (ok (string= "pbkdf2-sha256" alg))
+      (ok (string= "i=600000" params)))
     (ok (secrets-protocol:verify-password "s3cret" hash))
     (ng (secrets-protocol:verify-password "nope" hash))))
-
-(defun hash-params (hash)
-  "\"alg$params$salt$digest\" → (values alg params)."
-  (let* ((a (position #\$ hash))
-         (b (position #\$ hash :start (1+ a))))
-    (values (subseq hash 0 a) (subseq hash (1+ a) b))))
 
 (deftest password-argon2id-roundtrip
   (let ((hash (secrets-protocol:hash-password "s3cret" :algorithm :argon2id)))
@@ -89,14 +97,10 @@
     (ng (secrets-protocol:verify-password "wrong" hash))))
 
 (deftest password-default-cost
-  "The protocol default (:argon2i) costs at least 19 MiB, 3 passes; PBKDF2 600k."
+  "The protocol default (:argon2i) costs 19 MiB, 3 passes."
   (multiple-value-bind (alg params) (hash-params (secrets-protocol:hash-password "s3cret"))
     (ok (string= "argon2i" alg))
-    (ok (string= "m=19456,t=3" params)))
-  (multiple-value-bind (alg params)
-      (hash-params (secrets-protocol:hash-password "s3cret" :algorithm :pbkdf2-sha256))
-    (ok (string= "pbkdf2-sha256" alg))
-    (ok (string= "i=600000" params))))
+    (ok (string= "m=19456,t=3" params))))
 
 (deftest password-old-default-verifies
   "Rows written by 0.4.0 (argon2i, m=16, t=2; PBKDF2 100k) still verify."
