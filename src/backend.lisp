@@ -86,6 +86,12 @@
   (unless (and nonce tag)
     (error 'crypto-protocol:crypto-key-error
            :message "aead-decrypt requires :nonce and :tag"))
+  ;; Ironclad's GCM compares only as many octets as TAG has, so a short or
+  ;; empty tag would pass. Both modes here make 16-octet tags: take no other.
+  (unless (= (length tag) crypto-protocol:+seal-tag-length+)
+    (error 'crypto-protocol:crypto-authentication-error
+           :message (format nil "AEAD tag must be ~d octets, got ~d"
+                            crypto-protocol:+seal-tag-length+ (length tag))))
   (let* ((aead (%aead-name algorithm))
          (key (%simple key))
          (nonce (%simple nonce))

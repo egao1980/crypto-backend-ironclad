@@ -43,6 +43,35 @@
     (ok (signals (crypto-protocol:unseal blob :key key2)
                  'crypto-protocol:crypto-authentication-error))))
 
+(deftest aead-gcm-rejects-short-tags
+  "A GCM tag is 16 octets: shorter or longer ones fail, the empty one included
+(Ironclad alone compares only as many octets as the tag has)."
+  (let* ((key (ironclad:random-data 32))
+         (pt (ironclad:ascii-string-to-byte-array "secret text")))
+    (multiple-value-bind (ct nonce tag) (crypto-protocol:aead-encrypt pt :key key)
+      (ok (= 16 (length tag)))
+      (ok (equalp pt (crypto-protocol:aead-decrypt ct :key key :nonce nonce :tag tag)))
+      (dolist (n '(0 1 4 8 12 15))
+        (testing (format nil "~d-octet prefix of the real tag" n)
+          (ok (signals (crypto-protocol:aead-decrypt ct :key key :nonce nonce
+                                                        :tag (subseq tag 0 n))
+                       'crypto-protocol:crypto-authentication-error))))
+      (testing "17 octets"
+        (ok (signals (crypto-protocol:aead-decrypt
+                      ct :key key :nonce nonce
+                      :tag (concatenate '(vector (unsigned-byte 8)) tag #(0)))
+                     'crypto-protocol:crypto-authentication-error)))
+      (testing "no 1-octet tag passes"
+        (ok (zerop (loop for b below 256
+                         count (handler-case
+                                   (progn
+                                     (crypto-protocol:aead-decrypt
+                                      ct :key key :nonce nonce
+                                      :tag (make-array 1 :element-type '(unsigned-byte 8)
+                                                         :initial-element b))
+                                     t)
+                                 (crypto-protocol:crypto-authentication-error () nil)))))))))
+
 (deftest generate-key-length
   (ok (= 32 (length (crypto-protocol:generate-key)))))
 

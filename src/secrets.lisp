@@ -30,64 +30,107 @@
   (with-output-to-string (s)
     (loop for b across octets do (format s "~2,'0x" b))))
 
-(defun %unhex (hex)
+(defparameter *password-schemes*
+  ;; (kind name ((parameter low high cost-for-new-hashes) ...))
+  ;; Argon2id: OWASP minimum (19 MiB, 2 passes, 1 lane). Argon2i: same memory,
+  ;; one more pass. PBKDF2-HMAC-SHA256: OWASP 600k. Caps: 256 MiB, 16 passes,
+  ;; 2M iterations, so a hostile stored hash costs bounded memory and time.
+  '((:argon2id "argon2id" ((:m 8 262144 19456) (:t 1 16 2)))
+    (:argon2i "argon2i" ((:m 8 262144 19456) (:t 1 16 3)))
+    (:pbkdf2-sha256 "pbkdf2-sha256" ((:i 1 2000000 600000))))
+  "Password hash schemes: name in the hash string, parameters with bounds and cost.")
+
+(defun %malformed (what)
+  (error 'secrets-protocol:secrets-error
+         :message (format nil "malformed password hash: ~a" what)))
+
+(defun %unhex (hex low high what)
+  "Octets of HEX, which must hold LOW to HIGH octets."
+  (unless (and (evenp (length hex))
+               (<= low (floor (length hex) 2) high)
+               (every (lambda (c) (digit-char-p c 16)) hex))
+    (%malformed what))
   (ironclad:hex-string-to-byte-array hex))
 
 (defun %encode-hash (alg params salt digest)
   (format nil "~a$~a$~a$~a" alg params (%hex salt) (%hex digest)))
 
 (defun %parse-hash (hash)
-  "→ (values alg params-string salt digest)"
+  "HASH \"alg$k=v,...$salt-hex$digest-hex\" → (values scheme parameters salt digest),
+each field checked."
+  (unless (stringp hash)
+    (%malformed "not a string"))
   (let ((parts (uiop:split-string hash :separator '(#\$))))
     (unless (= (length parts) 4)
-      (error 'secrets-protocol:secrets-error :message "malformed password hash"))
+      (%malformed "wrong number of fields"))
     (destructuring-bind (alg params salt-hex digest-hex) parts
-      (values (intern (string-upcase alg) :keyword)
-              params
-              (%unhex salt-hex)
-              (%unhex digest-hex)))))
+      (let ((scheme (or (find alg *password-schemes* :key #'second :test #'string-equal)
+                        (%malformed "unknown algorithm"))))
+        (values scheme
+                (%parse-params params (third scheme))
+                (%unhex salt-hex 8 64 "salt")
+                (%unhex digest-hex 16 64 "digest"))))))
 
-(defun %parse-params (params)
-  "Parse k=v,k=v → plist of keywords to integers."
-  (mapcan (lambda (pair)
-            (let* ((kv (uiop:split-string pair :separator '(#\=)))
-                   (k (intern (string-upcase (first kv)) :keyword))
-                   (v (parse-integer (second kv))))
-              (list k v)))
-          (uiop:split-string params :separator '(#\,))))
+(defun %parse-params (params spec)
+  "PARAMS \"k=v,...\" → the values in SPEC's order. Each key of SPEC once, no
+others, each value a decimal within its bounds. Interns nothing."
+  (let ((pairs (uiop:split-string params :separator '(#\,))))
+    (unless (= (length pairs) (length spec))
+      (%malformed "wrong parameters"))
+    (loop for (key low high) in spec
+          collect (let* ((prefix (format nil "~(~a~)=" key))
+                         (pair (or (find-if (lambda (pair)
+                                              (and (> (length pair) (length prefix))
+                                                   (string= prefix pair :end2 (length prefix))))
+                                            pairs)
+                                   (%malformed (format nil "no ~(~a~)" key))))
+                         (digits (subseq pair (length prefix))))
+                    (unless (and (<= (length digits) 10)
+                                 (every (lambda (c) (char<= #\0 c #\9)) digits))
+                      (%malformed (format nil "~(~a~) is not a number" key)))
+                    (let ((value (parse-integer digits)))
+                      (unless (<= low value high)
+                        (%malformed (format nil "~(~a~) out of range ~d..~d" key low high)))
+                      value)))))
+
+(defun %derive (kind parameters password salt length)
+  (handler-case
+      (ecase kind
+        ((:argon2i :argon2id)
+         (destructuring-bind (m passes) parameters
+           (ironclad:derive-key (ironclad:make-kdf kind :block-count m)
+                                password salt passes length)))
+        ((:pbkdf2-sha256)
+         (ironclad:derive-key (ironclad:make-kdf :pbkdf2 :digest :sha256)
+                              password salt (first parameters) length)))
+    (ironclad:ironclad-error ()
+      (error 'secrets-protocol:secrets-error
+             :message (format nil "~(~a~) parameters not supported" kind)))))
 
 (defmethod secrets-protocol:backend-password-hash
     ((backend ironclad-crypto-backend) password &key (algorithm :argon2i))
   (declare (ignore backend))
-  (let ((password (coerce password '(simple-array (unsigned-byte 8) (*)))))
-    (ecase algorithm
-      ((:argon2i)
-       (let* ((salt (ironclad:random-data 16))
-              (m 16) (t-cost 2) (out-len 32)
-              (kdf (ironclad:make-kdf :argon2i :block-count m))
-              (digest (ironclad:derive-key kdf password salt t-cost out-len)))
-         (%encode-hash "argon2i" (format nil "m=~d,t=~d" m t-cost) salt digest)))
-      ((:pbkdf2 :pbkdf2-sha256)
-       (let* ((salt (ironclad:random-data 16))
-              (iters 100000) (out-len 32)
-              (kdf (ironclad:make-kdf :pbkdf2 :digest :sha256))
-              (digest (ironclad:derive-key kdf password salt iters out-len)))
-         (%encode-hash "pbkdf2-sha256" (format nil "i=~d" iters) salt digest))))))
+  (let* ((password (coerce password '(simple-array (unsigned-byte 8) (*))))
+         (kind (if (eq algorithm :pbkdf2) :pbkdf2-sha256 algorithm))
+         (scheme (or (assoc kind *password-schemes*)
+                     (error 'secrets-protocol:secrets-error
+                            :message (format nil "unsupported password hash algorithm ~s"
+                                             algorithm))))
+         (costs (mapcar #'fourth (third scheme)))
+         (salt (ironclad:random-data 16))
+         (digest (%derive kind costs password salt 32)))
+    (%encode-hash (second scheme)
+                  (format nil "~{~(~a~)=~d~^,~}"
+                          (loop for (key) in (third scheme)
+                                for cost in costs
+                                append (list key cost)))
+                  salt digest)))
 
 (defmethod secrets-protocol:backend-password-verify
     ((backend ironclad-crypto-backend) password hash)
   (declare (ignore backend))
-  (multiple-value-bind (alg params salt expected) (%parse-hash hash)
-    (let* ((password (coerce password '(simple-array (unsigned-byte 8) (*))))
-           (plist (%parse-params params))
-           (got
-            (ecase alg
-              ((:argon2i)
-               (ironclad:derive-key
-                (ironclad:make-kdf :argon2i :block-count (getf plist :m))
-                password salt (getf plist :t) (length expected)))
-              ((:pbkdf2-sha256)
-               (ironclad:derive-key
-                (ironclad:make-kdf :pbkdf2 :digest :sha256)
-                password salt (getf plist :i) (length expected))))))
-      (secrets-protocol:constant-time-equal got expected))))
+  (multiple-value-bind (scheme parameters salt expected) (%parse-hash hash)
+    (let ((password (coerce password '(simple-array (unsigned-byte 8) (*)))))
+      (secrets-protocol:constant-time-equal
+       (%derive (first scheme) parameters password salt (length expected))
+       expected))))

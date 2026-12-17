@@ -270,3 +270,59 @@ tests/java/check.sh --update to record what the JDK sees."
                   (crypto-protocol:key-der (crypto-protocol:load-private-key enc :password "pw"))))
       (ok (signals (crypto-protocol:load-private-key enc :password "nope")
                    'crypto-protocol:crypto-bad-password)))))
+
+;;; Password hashes and AES-GCM: tests/java/run.sh kdf (BC Argon2 + PBKDF2,
+;;; JCA AES/GCM) and tests/fixtures/pyca/gen-kdf-aead.py (PyCA).
+
+(defun kdf-rows (file kind)
+  (remove kind (read-gold file) :key (lambda (row) (getf row :kind)) :test-not #'eq))
+
+(defun unhex (string) (ironclad:hex-string-to-byte-array string))
+
+(defun check-password-rows (file)
+  (let ((rows (kdf-rows file :password)))
+    (ok (plusp (length rows)))
+    (dolist (row rows)
+      (destructuring-bind (&key algorithm password params salt digest &allow-other-keys) row
+        (testing (format nil "~a ~a" algorithm params)
+          (let ((stored (format nil "~a$~a$~a$~a" algorithm params salt digest)))
+            (ok (secrets-protocol:verify-password password stored) "right password")
+            (ng (secrets-protocol:verify-password (concatenate 'string password "!") stored)
+                "wrong password")))))))
+
+(defun check-gcm-rows (file)
+  (let ((rows (kdf-rows file :aes-gcm)))
+    (ok (plusp (length rows)))
+    (dolist (row rows)
+      (destructuring-bind (&key key nonce aad plaintext ciphertext tag tag-lengths
+                           &allow-other-keys)
+          row
+        (let ((key (unhex key)) (nonce (unhex nonce)) (pt (unhex plaintext))
+              (ct (unhex ciphertext)) (tag (unhex tag))
+              (aad (if (string= aad "") nil (unhex aad))))
+          (multiple-value-bind (our-ct our-nonce our-tag)
+              (crypto-protocol:aead-encrypt pt :key key :nonce nonce :aad aad)
+            (declare (ignore our-nonce))
+            (ok (equalp ct our-ct) "same ciphertext")
+            (ok (equalp tag our-tag) "same tag"))
+          (loop for (n . accepted) in tag-lengths
+                do (testing (format nil "~d-octet tag" n)
+                     (ok (eq accepted
+                             (handler-case
+                                 (equalp pt (crypto-protocol:aead-decrypt
+                                             ct :key key :nonce nonce :aad aad
+                                             :tag (subseq tag 0 n)))
+                               (crypto-protocol:crypto-authentication-error () nil)))
+                         "same verdict as the reference"))))))))
+
+(deftest password-hashes-match-java
+  (check-password-rows "java/kdf-aead-gold.sexp"))
+
+(deftest password-hashes-match-pyca
+  (check-password-rows "pyca/kdf-aead-gold.sexp"))
+
+(deftest aes-gcm-matches-java
+  (check-gcm-rows "java/kdf-aead-gold.sexp"))
+
+(deftest aes-gcm-matches-pyca
+  (check-gcm-rows "pyca/kdf-aead-gold.sexp"))
