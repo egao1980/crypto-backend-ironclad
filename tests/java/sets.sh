@@ -2,3 +2,4 @@
 check java-gold.sexp java '*cert.der' '*key*.der' csr.der '*.p12'
 check java-gold.sexp lisp-made '*cert.der' '*key*.der' csr.der '*.p12'
 verify java-verify.sexp lisp-made manifest.txt
+vectors kdf-aead-gold.sexp java kdf

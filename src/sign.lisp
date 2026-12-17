@@ -49,9 +49,17 @@ use crypto-backend-openssl" algorithm)
 (defun %normalize-sign-algorithm (algorithm)
   (first (%sign-spec algorithm)))
 
+(defun %key-summary (key)
+  "What KEY is, for an error message: its type and size, never its contents."
+  (typecase key
+    (string (format nil "a ~d-character string" (length key)))
+    (vector (format nil "a ~d-element vector" (length key)))
+    (t (let ((type (type-of key)))
+         (format nil "a ~(~a~)" (if (consp type) (first type) type))))))
+
 (defun %key-error (key algorithm wanted)
   (error 'crypto-protocol:crypto-key-error
-         :message (format nil "~a needs ~a, got ~s" algorithm wanted key)))
+         :message (format nil "~a needs ~a, got ~a" algorithm wanted (%key-summary key))))
 
 ;;; crypto-protocol keys <-> Ironclad keys
 

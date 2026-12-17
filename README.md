@@ -10,8 +10,15 @@ One ASDF system, one instance bound to both `*crypto-backend*` and `*secrets-bac
 ```lisp
 (asdf:load-system "crypto-backend-ironclad")
 (stack-crypto:seal pt :key (stack-secrets:random-bytes 32))
-(stack-secrets:hash-password "s3cret")
+(stack-secrets:hash-password "s3cret")                       ; argon2i, 19 MiB, 3 passes
+(stack-secrets:hash-password "s3cret" :algorithm :argon2id)  ; argon2id, 19 MiB, 2 passes
 ```
+
+Password hashes are `alg$params$salt$digest`: `argon2id` (m=19456 KiB, t=2,
+the OWASP minimum), `argon2i` (m=19456, t=3), `pbkdf2-sha256` (i=600000).
+`verify-password` reads hashes from older versions; a malformed or
+out-of-bounds stored hash (m over 256 MiB, t over 16, i over 2M) signals
+`secrets-error`. AEAD tags (`aead-decrypt :tag`) must be 16 octets.
 
 Signatures: `:ed25519`, `:rsa-pss-sha256`, `:ecdsa-p256-sha256`, `:ecdsa-p384-sha384`,
 `:ecdsa-p521-sha512`, `:rsa-pkcs1-sha256` (JWT aliases `:eddsa` / `:ps256` /
@@ -59,10 +66,18 @@ verify. Lisp-made ones (`tests/fixtures/lisp-made/`) are read and verified by
 the JDK (`java-gold.sexp`, `java-verify.sexp`); `tests/java/check.sh` re-runs
 that in CI. ML-DSA is OpenSSL-only: `crypto-unsupported` here.
 
-OCI: `ghcr.io/egao1980/cl-systems/crypto-backend-ironclad:0.4.0`
+OCI: `ghcr.io/egao1980/cl-systems/crypto-backend-ironclad:0.5.0`
 
 ## Changes
 
+- 0.5.0 (2026-12 review fixes): `aead-decrypt` refuses tags that are not 16
+  octets with `crypto-authentication-error` (Ironclad's GCM accepted a short or
+  empty tag, #26). Password hashing: new `:argon2id`; new hashes cost 19 MiB
+  (argon2i was 16 KiB, 2 passes), PBKDF2 600k (was 100k); old hashes still
+  verify (#27). Key errors name the key's type and size, never its octets (#28).
+  `verify-password` on a malformed stored hash signals `secrets-error`, interns
+  nothing and caps the cost parameters (#29). Java (BC) + PyCA vectors for
+  Argon2, PBKDF2 and AES-GCM.
 - 0.4.0: certificates, CSRs, key files and PKCS#12 through crypto-protocol 0.5.0
   (PBKDF2, CBC, random bytes, public-key derivation here). `generate-key-pair`
   returns crypto-protocol key objects; `sign` / `verify` accept them (crypto-protocol#18).

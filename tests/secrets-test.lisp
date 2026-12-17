@@ -64,15 +64,83 @@
     (ok (find (char u 19) "89ab"))
     (ok (not (string= u (secrets-protocol:uuid :version :v7))))))
 
+(defun hash-params (hash)
+  "\"alg$params$salt$digest\" → (values alg params)."
+  (let* ((a (position #\$ hash))
+         (b (position #\$ hash :start (1+ a))))
+    (values (subseq hash 0 a) (subseq hash (1+ a) b))))
+
 (deftest password-argon2i-roundtrip
   (let* ((hash (secrets-protocol:hash-password "s3cret" :algorithm :argon2i)))
     (ok (secrets-protocol:verify-password "s3cret" hash))
     (ng (secrets-protocol:verify-password "wrong" hash))))
 
 (deftest password-pbkdf2-roundtrip
-  (let* ((hash (secrets-protocol:hash-password "s3cret" :algorithm :pbkdf2-sha256)))
+  "PBKDF2-HMAC-SHA256 at the OWASP 600k. Its verify path at small counts is
+in the Java / PyCA vectors (gold-test)."
+  #+abcl
+  (skip "PBKDF2 at 600k iterations takes about 9 minutes per call on ABCL")
+  #-abcl
+  (let ((hash (secrets-protocol:hash-password "s3cret" :algorithm :pbkdf2-sha256)))
+    (multiple-value-bind (alg params) (hash-params hash)
+      (ok (string= "pbkdf2-sha256" alg))
+      (ok (string= "i=600000" params)))
     (ok (secrets-protocol:verify-password "s3cret" hash))
     (ng (secrets-protocol:verify-password "nope" hash))))
+
+(deftest password-argon2id-roundtrip
+  (let ((hash (secrets-protocol:hash-password "s3cret" :algorithm :argon2id)))
+    (multiple-value-bind (alg params) (hash-params hash)
+      (ok (string= "argon2id" alg))
+      (ok (string= "m=19456,t=2" params) "OWASP: 19 MiB, 2 passes"))
+    (ok (secrets-protocol:verify-password "s3cret" hash))
+    (ng (secrets-protocol:verify-password "wrong" hash))))
+
+(deftest password-default-cost
+  "The protocol default (:argon2i) costs 19 MiB, 3 passes."
+  (multiple-value-bind (alg params) (hash-params (secrets-protocol:hash-password "s3cret"))
+    (ok (string= "argon2i" alg))
+    (ok (string= "m=19456,t=3" params))))
+
+(deftest password-old-default-verifies
+  "Rows written by 0.4.0 (argon2i, m=16, t=2; PBKDF2 100k) still verify."
+  (let ((old (concatenate 'string "argon2i$m=16,t=2$0102030405060708090a0b0c0d0e0f10$"
+                          "48bc5a25df00e72a330d2159ff662487508c29644a298c3986cddd3d366e0a57")))
+    (ok (secrets-protocol:verify-password "hunter2" old))
+    (ng (secrets-protocol:verify-password "hunter3" old))))
+
+(deftest-parametrize password-malformed-hash
+    ((hash why)
+     ("bcrypt$a$00$00" "unknown algorithm")
+      ("pbkdf2-sha256$i=zz$00$00" "not a number")
+      ("pbkdf2-sha256$i=1$00$" "empty digest")
+      ("pbkdf2-sha256$i=1000$$00112233445566778899aabbccddeeff" "empty salt")
+      ("pbkdf2-sha256$i=+5$0011223344556677$00112233445566778899aabbccddeeff" "sign")
+      ("pbkdf2-sha256$i=0$0011223344556677$00112233445566778899aabbccddeeff" "zero")
+      ("pbkdf2-sha256$i=99999999$0011223344556677$00112233445566778899aabbccddeeff" "i cap")
+      ("argon2i$m=99999999,t=2$0011223344556677$00112233445566778899aabbccddeeff" "m cap")
+      ("argon2id$m=19456,t=99999$0011223344556677$00112233445566778899aabbccddeeff" "t cap")
+      ("argon2id$m=4,t=2$0011223344556677$00112233445566778899aabbccddeeff" "m below 8")
+      ("argon2id$m=64$0011223344556677$00112233445566778899aabbccddeeff" "t missing")
+      ("argon2id$m=64,t=1,x=2$0011223344556677$00112233445566778899aabbccddeeff" "extra key")
+      ("argon2id$m=64,m=64,t=1$0011223344556677$00112233445566778899aabbccddeeff" "repeated key")
+      ("argon2id$m=64,t=1$0011$00112233445566778899aabbccddeeff" "salt under 8 octets")
+      ("argon2id$m=64,t=1$0011223344556677$zz" "digest not hex")
+      ("argon2id$m=64,t=1$001122334455667$00112233445566778899aabbccddeeff" "odd hex")
+      ("argon2id$m=64,t=1$0011223344556677$0011" "digest under 16 octets")
+      ("argon2id$m=64,t=1$0011223344556677$00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00" "digest over 64 octets")
+      ("" "empty")
+      ("$$$" "empty fields"))
+  (ok (signals (secrets-protocol:verify-password "x" hash) 'secrets-protocol:secrets-error)
+      why))
+
+(deftest password-hash-interns-nothing
+  (let ((name "ZQ-UNKNOWN-ALG-7731"))
+    (ok (signals (secrets-protocol:verify-password
+                  "x" (format nil "~(~a~)$q-param-7731=1$0011$0011" name))
+                 'secrets-protocol:secrets-error))
+    (ok (null (find-symbol name :keyword)))
+    (ok (null (find-symbol "Q-PARAM-7731" :keyword)))))
 
 (deftest dual-backend-binding
   (ok (eq crypto-protocol:*crypto-backend* secrets-protocol:*secrets-backend*))

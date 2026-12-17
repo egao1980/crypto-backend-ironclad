@@ -26,5 +26,10 @@ verify() { # gold-file dir manifest: signatures checked by the JDK
   "$here/run.sh" verify "$fx/$2/$3" > "$out"
   compare "$1" "$2" "$out"
 }
+vectors() { # gold-file dir mode: vectors printed by "run.sh MODE"
+  local out; out="$(mktemp)"
+  "$here/run.sh" "$3" > "$out"
+  compare "$1" "$2" "$out"
+}
 . "$here/sets.sh"
 exit $status

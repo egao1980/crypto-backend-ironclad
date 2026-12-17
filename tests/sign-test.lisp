@@ -127,6 +127,18 @@
                                              :algorithm algorithm :key pk)
                      'crypto-protocol:crypto-key-error))))))
 
+(deftest key-error-hides-key-octets
+  "A key that does not fit is named by its type, never printed."
+  (let* ((secret (make-array 32 :element-type '(unsigned-byte 8) :initial-element #xe1))
+         (c (handler-case
+                (progn (crypto-protocol:sign #(1 2 3) :key secret :algorithm :es256) nil)
+              (crypto-protocol:crypto-key-error (e) e))))
+    (ok (typep c 'crypto-protocol:crypto-key-error))
+    (when c
+      (let ((text (princ-to-string c)))
+        (ok (null (search "225" text)) text)
+        (ok (search "32" text) "says the length")))))
+
 (deftest ecdsa-curve-hash-pairs
   "Certificates pair curves and hashes freely (crypto-protocol 0.5.1)."
   (let ((sk (crypto-protocol:generate-key-pair :ec :curve :p-384))
